@@ -282,12 +282,15 @@
                             </span>
                             <span class="health-detail" x-show="data.health?.wlan?.num_user" x-text="'(' + data.health?.wlan?.num_user + ' clients)'"></span>
                         </div>
-                        <div class="health-row" x-show="data.health?.vpn && data.health?.vpn?.status !== 'unknown'">
+                        <div class="health-row"
+                             x-show="data.health?.vpn && data.health.vpn.status !== 'unknown'
+                                     && !(data.health.vpn.status === 'error' && data.health.vpn.status_reason === 'not configured')">
                             <span class="health-label">VPN</span>
                             <span class="health-status" :class="'status-' + (data.health?.vpn?.status || 'unknown')">
                                 <span x-text="getStatusEmoji(data.health?.vpn?.status)"></span>
                                 <span x-text="(data.health?.vpn?.status || 'unknown').toUpperCase()"></span>
                             </span>
+                            <span class="health-detail" x-text="data.health?.vpn?.status_reason"></span>
                         </div>
                     </div>
                 </div>
