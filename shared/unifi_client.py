@@ -443,6 +443,15 @@ class UniFiClient:
                         # Detect if wired device
                         is_wired = client.get('is_wired', False)
 
+                        # Wired stations can report only the prefixed byte counters.
+                        # Fall back per direction, keeping zero as a valid reading.
+                        tx_bytes = client.get('wired-tx_bytes') if is_wired else None
+                        rx_bytes = client.get('wired-rx_bytes') if is_wired else None
+                        if tx_bytes is None:
+                            tx_bytes = client.get('tx_bytes')
+                        if rx_bytes is None:
+                            rx_bytes = client.get('rx_bytes')
+
                         # Convert to simple dict with needed fields
                         clients_dict[mac] = {
                             'mac': mac,
@@ -459,8 +468,8 @@ class UniFiClient:
                             'channel': client.get('channel'),
                             'radio': client.get('radio'),
                             'uptime': client.get('uptime'),
-                            'tx_bytes': client.get('tx_bytes'),
-                            'rx_bytes': client.get('rx_bytes'),
+                            'tx_bytes': tx_bytes,
+                            'rx_bytes': rx_bytes,
                             'blocked': client.get('blocked', False),
                             # Wired device fields
                             'is_wired': is_wired,
