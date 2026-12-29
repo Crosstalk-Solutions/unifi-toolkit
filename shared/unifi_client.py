@@ -188,6 +188,25 @@ UNIFI_MODEL_NAMES = {
 }
 
 
+def _site_ipsec_ids(networks) -> set[str]:
+    """Only trust a complete, unambiguous set of enabled IPsec network IDs."""
+    ids = set()
+    if not isinstance(networks, list):
+        return ids
+    for network in networks:
+        if not isinstance(network, dict):
+            return set()
+        if network.get("purpose") != "site-vpn" or network.get("enabled") is False:
+            continue
+        if network.get("enabled") is not True or network.get("vpn_type") != "ipsec-vpn":
+            return set()
+        network_id = network.get("_id")
+        if not isinstance(network_id, str) or not network_id or network_id in ids:
+            return set()
+        ids.add(network_id)
+    return ids
+
+
 def get_friendly_model_name(model_code: str) -> str:
     """
     Convert a UniFi model code to a friendly name
@@ -1200,6 +1219,74 @@ class UniFiClient:
             - wan_status: WAN connection status
             - wan_ip: WAN IP address
         """
+        system, _ = await self._get_system_info_and_ipsec_ids()
+        return system
+
+    async def get_system_info_and_health(self) -> tuple[dict, dict]:
+        """Share the gateway snapshot between the system and VPN health checks."""
+        (system, ipsec_ids), health = await asyncio.gather(
+            self._get_system_info_and_ipsec_ids(), self.get_health()
+        )
+        vpn = health.get("vpn", {})
+        active = vpn.get("site_to_site_num_active")
+        inactive = vpn.get("site_to_site_num_inactive")
+        if (
+            vpn.get("status") == "error"
+            and ipsec_ids
+            and type(active) is int
+            and active >= 0
+            and type(inactive) is int
+            and inactive > 0
+            and active + inactive == len(ipsec_ids)
+            and vpn.get("remote_user_num_inactive") == 0
+        ):
+            # Network 11 can count connected IPsec tunnels as inactive in stat/health.
+            # Keep the original error unless the live rows account for every tunnel.
+            vpn["controller_status"] = vpn["status"]
+            state = await self._ipsec_state(ipsec_ids)
+            if state == "CONNECTED":
+                vpn["status"] = "ok"
+                vpn.pop("status_reason", None)
+            elif state == "DISCONNECTED":
+                vpn["status_reason"] = "IPsec tunnel disconnected"
+            else:
+                vpn["status_reason"] = "IPsec status unavailable"
+        return system, health
+
+    async def _ipsec_state(self, expected: set[str]) -> str:
+        """Return a live state only for an exact match to the gateway network IDs."""
+        url = f"{self.host}/proxy/network/v2/api/site/{self.site}/vpn/connections"
+        try:
+            async with self._session.get(url, timeout=aiohttp.ClientTimeout(total=5)) as resp:
+                if resp.status != 200:
+                    return "UNKNOWN"
+                data = await resp.json()
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+            return "UNKNOWN"
+
+        rows = data.get("connections") if isinstance(data, dict) else None
+        if not isinstance(rows, list):
+            return "UNKNOWN"
+        states = {}
+        for row in rows:
+            if not isinstance(row, dict) or not row.get("type"):
+                return "UNKNOWN"
+            if row.get("type") != "ipsec-vpn":
+                continue
+            network_id = row.get("network_id")
+            if not isinstance(network_id, str) or network_id in states:
+                return "UNKNOWN"
+            states[network_id] = row.get("status")
+        if states.keys() != expected:
+            return "UNKNOWN"
+        if "DISCONNECTED" in states.values():
+            return "DISCONNECTED"
+        if all(status == "CONNECTED" for status in states.values()):
+            return "CONNECTED"
+        return "UNKNOWN"
+
+    async def _get_system_info_and_ipsec_ids(self) -> tuple[dict, set[str]]:
+        """Keep VPN identifiers internal to the current dashboard refresh."""
         if not self._session:
             raise RuntimeError("Not connected to UniFi controller. Call connect() first.")
 
@@ -1224,6 +1311,7 @@ class UniFiClient:
             }
 
             # Get all devices
+            ipsec_ids = set()
             url = f"{self.host}/proxy/network/api/s/{self.site}/stat/device"
 
             async with self._session.get(url) as resp:
@@ -1267,6 +1355,7 @@ class UniFiClient:
 
                         # Extract info from the selected gateway device
                         if device is gateway_device:
+                            ipsec_ids = _site_ipsec_ids(device.get('network_table'))
                             model_code = device.get('model', 'Unknown')
                             result['gateway_model'] = get_friendly_model_name(model_code)
                             result['gateway_name'] = device.get('name', result['gateway_model'])
@@ -1315,7 +1404,7 @@ class UniFiClient:
             clients = await self.get_clients()
             result['client_count'] = len(clients)
 
-            return result
+            return result, ipsec_ids
 
         except Exception as e:
             logger.error(f"Failed to get system info: {e}")
@@ -1389,9 +1478,20 @@ class UniFiClient:
                                 if num_disabled > 0:
                                     reasons.append(f"{num_disabled} disabled")
 
-                                # VPN-specific: no VPN configured often shows as error
                                 if subsystem == 'vpn' and not reasons:
-                                    reasons.append("not configured")
+                                    site_enabled = item.get('site_to_site_enabled')
+                                    remote_enabled = item.get('remote_user_enabled')
+                                    if site_enabled is False and remote_enabled is False:
+                                        reasons.append("not configured")
+                                    else:
+                                        reasons.append("controller reports VPN issue")
+                                    if site_enabled is True:
+                                        for key in (
+                                            'site_to_site_num_active',
+                                            'site_to_site_num_inactive',
+                                            'remote_user_num_inactive',
+                                        ):
+                                            health[subsystem][key] = item.get(key)
 
                                 # WAN-specific issues
                                 if subsystem.startswith('wan'):

@@ -518,8 +518,7 @@ async def get_system_status():
                 }
 
             # Get system info and health
-            system_info = await client.get_system_info()
-            health = await client.get_health()
+            system_info, health = await client.get_system_info_and_health()
 
             # Also get gateway info and IPS settings for caching
             # (these will be reused by gateway-check endpoint)

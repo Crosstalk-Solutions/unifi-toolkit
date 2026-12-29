@@ -101,15 +101,13 @@ async def refresh_network_stats():
         logger.info("Using shared UniFi session, fetching data...")
 
         # Fetch all data in parallel where possible
-        system_info_task = unifi_client.get_system_info()
-        health_task = unifi_client.get_health()
+        system_health_task = unifi_client.get_system_info_and_health()
         ap_details_task = unifi_client.get_ap_details()
         top_clients_task = unifi_client.get_top_clients(limit=10)
 
         # Await all tasks
-        system_info, health, ap_details, top_clients = await asyncio.gather(
-            system_info_task,
-            health_task,
+        (system_info, health), ap_details, top_clients = await asyncio.gather(
+            system_health_task,
             ap_details_task,
             top_clients_task
         )
